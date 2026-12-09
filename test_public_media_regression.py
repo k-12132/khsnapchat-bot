@@ -28,5 +28,21 @@ class PublicMediaTests(unittest.TestCase):
     def test_preview_not_media(self):
         self.assertEqual(extract_media('<meta property="og:image" content="https://cdn.sc-cdn.net/preview.jpg"><meta property>'), [])
 
+    def test_spotlight_selects_requested_story(self):
+        target = "https://cdn.sc-cdn.net/target.mp4"
+        other = "https://cdn.sc-cdn.net/other.mp4"
+        items = [
+            {"story": {"storyId": {"value": "other"}}, "metadata": {"videoMetadata": {"contentUrl": other}}},
+            {"story": {"storyId": {"value": "target"}}, "metadata": {"videoMetadata": {"contentUrl": target}}},
+        ]
+        html = page({"props": {"pageProps": {"spotlightFeed": {"spotlightStories": items}}}})
+        self.assertEqual(extract_media(html, "target"), [target])
+        self.assertEqual(extract_media(html, "missing"), [])
+
+    def test_spotlight_rejects_foreign_content_url(self):
+        item = {"story": {"storyId": {"value": "target"}}, "metadata": {"videoMetadata": {"contentUrl": "https://evil.example/clip.mp4"}}}
+        html = page({"props": {"pageProps": {"spotlightFeed": {"spotlightStories": [item]}}}})
+        self.assertEqual(extract_media(html, "target"), [])
+
 if __name__ == "__main__":
     unittest.main()
