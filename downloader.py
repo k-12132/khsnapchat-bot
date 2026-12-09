@@ -179,7 +179,7 @@ def media_links(url):
     links = extract_media(b''.join(chunks).decode('utf-8', errors='replace'), match.group(1) if match else None)
     # Log only route category and counts, not share codes or signed media URLs.
     route = 'spotlight' if match else ('share' if final_path.startswith('/t/') else 'other')
-    logging.info('Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
+    logging.log(logging.INFO if links else logging.WARNING, 'Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
     if not links:
         if route == 'share':
             raise DownloadError('رابط المشاركة لم يعرض وسائط عامة على الويب. افتحه في المتصفح وانسخ رابط القصة أو Spotlight الكامل.')
