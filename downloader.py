@@ -69,8 +69,12 @@ class Scripts(HTMLParser):
         self.active = False
         self.parts = []
         self.documents = []
+        self.video_meta = []
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if tag == 'meta' and (a.get('property') or '').lower() in ('og:video', 'og:video:url', 'og:video:secure_url'):
+            if a.get('content'):
+                self.video_meta.append(a['content'])
         if tag == 'script' and (a.get('id') == '__NEXT_DATA__' or a.get('type') == 'application/json'):
             self.active = True
             self.parts = []
@@ -92,13 +96,16 @@ def extract_media(html):
     def visit(node):
         if isinstance(node, dict):
             for key, value in node.items():
-                if key.lower() in ('mediaurl', 'videourl', 'imageurl') and isinstance(value, str):
-                    try:
-                        validate_url(value, media=True)
-                        if value not in found:
-                            found.append(value)
-                    except (ValueError, DownloadError):
-                        pass
+                if key.lower() in ('mediaurl', 'videourl', 'imageurl'):
+                    # Public story metadata may wrap a URL in a protobuf-style value.
+                    candidate = value.get('value') if isinstance(value, dict) else value
+                    if isinstance(candidate, str):
+                        try:
+                            validate_url(candidate, media=True)
+                            if candidate not in found:
+                                found.append(candidate)
+                        except (ValueError, DownloadError):
+                            pass
                 else:
                     visit(value)
         elif isinstance(node, list):
@@ -106,6 +113,16 @@ def extract_media(html):
                 visit(child)
     for document in parser.documents:
         visit(document)
+    # Only use explicitly advertised public video metadata as a fallback.
+    # Do not treat preview images as downloadable stories.
+    if not found:
+        for url in parser.video_meta:
+            try:
+                validate_url(url, media=True)
+                if url not in found:
+                    found.append(url)
+            except (ValueError, DownloadError):
+                pass
     return found
 
 def media_links(url):
