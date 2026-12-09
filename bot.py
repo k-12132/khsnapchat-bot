@@ -230,9 +230,22 @@ async def send_follow_invitation(message):
 async def error(update, context):
     logging.warning('Telegram update failed (%s)', type(context.error).__name__)
 
+def public_media_smoke(url):
+    """Optional deployment diagnostic; never send media or log the URL."""
+    try:
+        links = media_links(validate_url(url))
+        with tempfile.TemporaryDirectory(prefix='snap-smoke-') as tmp:
+            path = download(links[0], Path(tmp), 1)
+            logging.warning('Snapchat smoke success media_count=%d downloaded_bytes=%d', len(links), path.stat().st_size)
+    except Exception as exc:
+        logging.warning('Snapchat smoke failed error_type=%s', type(exc).__name__)
+
 async def ready(app):
     logging.warning("TikTok activation receipts configured=%s", len(os.getenv("BOT_ACTIVATION_SECRET", "").strip()) >= 32)
     logging.warning("Bot authenticated successfully: @%s", app.bot.username)
+    smoke_url = os.getenv('SNAP_SMOKE_URL', '').strip()
+    if smoke_url:
+        app.bot_data['smoke_task'] = asyncio.create_task(asyncio.to_thread(public_media_smoke, smoke_url))
     try:
         member = await app.bot.get_chat_member(REQUIRED_CHANNEL, app.bot.id)
         logging.warning('Subscription gate channel=%s bot_admin=%s', REQUIRED_CHANNEL, member.status in ('administrator', 'creator'))
