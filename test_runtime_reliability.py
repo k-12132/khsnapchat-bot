@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from telegram.error import NetworkError
+from test_public_media_regression import PublicMediaTests
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry(self):
