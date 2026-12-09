@@ -72,7 +72,7 @@ class Scripts(HTMLParser):
         self.video_meta = []
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag == 'meta' and a.get('property', '').lower() in ('og:video', 'og:video:url', 'og:video:secure_url'):
+        if tag == 'meta' and (a.get('property') or '').lower() in ('og:video', 'og:video:url', 'og:video:secure_url'):
             if a.get('content'):
                 self.video_meta.append(a['content'])
         if tag == 'script' and (a.get('id') == '__NEXT_DATA__' or a.get('type') == 'application/json'):
