@@ -1,5 +1,6 @@
 """Experimental extractor for public Snapchat web-page JSON. No login bypass."""
 import json
+import logging
 import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, urljoin
@@ -34,6 +35,7 @@ class Response:
     def __init__(self, response):
         self.response = response
         self.headers = response.headers
+        self.url = response.geturl()
     def iter_content(self, size):
         while chunk := self.response.read(size):
             yield chunk
@@ -89,10 +91,49 @@ class Scripts(HTMLParser):
                 pass
             self.active = False
 
-def extract_media(html):
+def extract_media(html, spotlight_id=None):
     parser = Scripts()
     parser.feed(html)
     found = []
+    def add(candidate):
+        if isinstance(candidate, dict):
+            candidate = candidate.get('value')
+        if isinstance(candidate, str):
+            try:
+                validate_url(candidate, media=True)
+                if candidate not in found:
+                    found.append(candidate)
+            except (ValueError, DownloadError):
+                pass
+
+    if spotlight_id:
+        # The feed may include other users' videos; match the requested story ID.
+        for document in parser.documents:
+            if not isinstance(document, dict):
+                continue
+            props = document.get('props') or {}
+            page = props.get('pageProps') or {}
+            feed = page.get('spotlightFeed') or {}
+            for item in feed.get('spotlightStories') or []:
+                if not isinstance(item, dict):
+                    continue
+                story = item.get('story') or {}
+                sid = story.get('storyId')
+                if isinstance(sid, dict):
+                    sid = sid.get('value')
+                if sid != spotlight_id:
+                    continue
+                metadata = item.get('metadata') or {}
+                video = metadata.get('videoMetadata') or {}
+                add(video.get('contentUrl'))
+                for snap in story.get('snapList') or []:
+                    if isinstance(snap, dict):
+                        add(snap.get('mediaUrl'))
+                        urls = snap.get('snapUrls') or {}
+                        if isinstance(urls, dict):
+                            add(urls.get('mediaUrl'))
+        return found
+
     def visit(node):
         if isinstance(node, dict):
             for key, value in node.items():
@@ -133,9 +174,16 @@ def media_links(url):
             if size > 8 * 1024 * 1024:
                 raise DownloadError('صفحة الرابط أكبر من الحد المسموح.')
             chunks.append(chunk)
-    links = extract_media(b''.join(chunks).decode('utf-8', errors='replace'))
+        final_path = urlsplit(r.url).path
+    match = re.search(r'/spotlight/([A-Za-z0-9_-]+)(?:/|$)', final_path)
+    links = extract_media(b''.join(chunks).decode('utf-8', errors='replace'), match.group(1) if match else None)
+    # Log only route category and counts, not share codes or signed media URLs.
+    route = 'spotlight' if match else ('share' if final_path.startswith('/t/') else 'other')
+    logging.info('Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
     if not links:
-        raise DownloadError('لم أجد وسائط عامة في الرابط. قد تكون القصة خاصة أو منتهية، أو يحتاج المستخرج إلى تحديث.')
+        if route == 'share':
+            raise DownloadError('رابط المشاركة لم يعرض وسائط عامة على الويب. افتحه في المتصفح وانسخ رابط القصة أو Spotlight الكامل.')
+        raise DownloadError('لم تعرض صفحة سناب وسائط عامة قابلة للتحميل. جرّب مقطعًا عامًا آخر.')
     return links[:20]
 
 def download(url, directory, index):
