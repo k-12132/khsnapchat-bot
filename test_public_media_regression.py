@@ -44,5 +44,24 @@ class PublicMediaTests(unittest.TestCase):
         html = page({"props": {"pageProps": {"spotlightFeed": {"spotlightStories": [item]}}}})
         self.assertEqual(extract_media(html, "target"), [])
 
+    def test_flight_spotlight_exact_match(self):
+        target = "https://cdn.sc-cdn.net/target.mp4"
+        items = [{"story": {"storyId": {"value": "other"}}, "metadata": {"videoMetadata": {"contentUrl": "https://cdn.sc-cdn.net/other.mp4"}}}, {"story": {"storyId": {"value": "target"}}, "metadata": {"videoMetadata": {"contentUrl": target}}}]
+        record = "a:" + json.dumps({"items": items}) + "\n"
+        html = "".join("<script>self.__next_f.push(" + json.dumps([1, chunk]) + ")</script>" for chunk in (record[:41], record[41:]))
+        self.assertEqual(extract_media(html, "target"), [target])
+        self.assertEqual(extract_media(html, "missing"), [])
+
+    def test_flight_public_story(self):
+        url = "https://cdn.sc-cdn.net/story.mp4"
+        record = "b:" + json.dumps({"story": {"snapList": [{"snapUrls": {"mediaUrl": {"value": url}}}]}}) + "\n"
+        html = "<script>self.__next_f.push(" + json.dumps([1, record]) + ")</script>"
+        self.assertEqual(extract_media(html), [url])
+
+    def test_flight_unrelated_video_ignored(self):
+        record = "b:" + json.dumps({"contentUrl": "https://cdn.sc-cdn.net/other.mp4"}) + "\n"
+        html = "<script>self.__next_f.push(" + json.dumps([1, record]) + ")</script>"
+        self.assertEqual(extract_media(html, "target"), [])
+
 if __name__ == "__main__":
     unittest.main()
