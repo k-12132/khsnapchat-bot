@@ -63,5 +63,25 @@ class PublicMediaTests(unittest.TestCase):
         html = "<script>self.__next_f.push(" + json.dumps([1, record]) + ")</script>"
         self.assertEqual(extract_media(html, "target"), [])
 
+    def test_public_probe_redacts_page_data(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from downloader import diagnose_public_page
+        secret = "private-test-marker"
+        class FakeResponse:
+            url = "https://www.snapchat.com/spotlight/" + secret
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+            def iter_content(self, size):
+                yield page({"storyId": secret, "videoMetadata": {"contentUrl": "https://cdn.sc-cdn.net/" + secret}}).encode()
+        @contextmanager
+        def fake_get(url):
+            yield FakeResponse()
+        with patch("downloader.get", fake_get), self.assertLogs(level="WARNING") as log:
+            diagnose_public_page("https://snapchat.com/t/" + secret)
+        output = " ".join(log.output)
+        self.assertIn("route=spotlight", output)
+        self.assertIn("videoMetadata", output)
+        self.assertNotIn(secret, output)
+
 if __name__ == "__main__":
     unittest.main()
