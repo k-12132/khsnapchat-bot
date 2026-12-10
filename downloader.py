@@ -72,28 +72,55 @@ class Scripts(HTMLParser):
         self.parts = []
         self.documents = []
         self.video_meta = []
+        self.flight = []
+        self.json_script = False
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if tag == 'meta' and (a.get('property') or '').lower() in ('og:video', 'og:video:url', 'og:video:secure_url'):
             if a.get('content'):
                 self.video_meta.append(a['content'])
-        if tag == 'script' and (a.get('id') == '__NEXT_DATA__' or a.get('type') == 'application/json'):
+        if tag == 'script':
             self.active = True
+            self.json_script = a.get('id') == '__NEXT_DATA__' or a.get('type') in ('application/json', 'application/ld+json')
             self.parts = []
     def handle_data(self, data):
         if self.active:
             self.parts.append(data)
     def handle_endtag(self, tag):
         if tag == 'script' and self.active:
-            try:
-                self.documents.append(json.loads(''.join(self.parts)))
-            except ValueError:
-                pass
+            script = ''.join(self.parts)
+            if self.json_script:
+                try:
+                    self.documents.append(json.loads(script))
+                except (ValueError, RecursionError):
+                    pass
+            else:
+                # Next.js App Router embeds public Flight payloads in script calls.
+                # Decode JSON literals only; never execute JavaScript.
+                decoder = json.JSONDecoder()
+                for match in re.finditer(r'(?:self\.)?__next_f\.push\(\s*', script):
+                    try:
+                        payload, _ = decoder.raw_decode(script, match.end())
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(payload, list) and len(payload) > 1 and payload[0] == 1 and isinstance(payload[1], str):
+                        self.flight.append(payload[1])
             self.active = False
+
+    def flight_documents(self):
+        for line in ''.join(self.flight).splitlines():
+            match = re.match(r'^[0-9a-fA-F]+:(?:[A-Z])?(?=[\[{])', line)
+            if not match:
+                continue
+            try:
+                yield json.loads(line[match.end():])
+            except (ValueError, RecursionError):
+                continue
 
 def extract_media(html, spotlight_id=None):
     parser = Scripts()
     parser.feed(html)
+    flight = list(parser.flight_documents())
     found = []
     def add(candidate):
         if isinstance(candidate, dict):
@@ -107,31 +134,43 @@ def extract_media(html, spotlight_id=None):
                 pass
 
     if spotlight_id:
-        # The feed may include other users' videos; match the requested story ID.
-        for document in parser.documents:
-            if not isinstance(document, dict):
-                continue
-            props = document.get('props') or {}
-            page = props.get('pageProps') or {}
-            feed = page.get('spotlightFeed') or {}
-            for item in feed.get('spotlightStories') or []:
-                if not isinstance(item, dict):
-                    continue
-                story = item.get('story') or {}
+        # Only extract records explicitly associated with the requested ID.
+        def walk(node):
+            if isinstance(node, dict):
+                yield node
+                for value in node.values():
+                    yield from walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from walk(value)
+
+        for document in parser.documents + flight:
+            for item in walk(document):
+                story = item.get('story')
+                if not isinstance(story, dict):
+                    story = item
                 sid = story.get('storyId')
                 if isinstance(sid, dict):
                     sid = sid.get('value')
                 if sid != spotlight_id:
                     continue
-                metadata = item.get('metadata') or {}
-                video = metadata.get('videoMetadata') or {}
-                add(video.get('contentUrl'))
-                for snap in story.get('snapList') or []:
-                    if isinstance(snap, dict):
-                        add(snap.get('mediaUrl'))
-                        urls = snap.get('snapUrls') or {}
-                        if isinstance(urls, dict):
-                            add(urls.get('mediaUrl'))
+                metadata = item.get('metadata')
+                if not isinstance(metadata, dict):
+                    metadata = item
+                video = metadata.get('videoMetadata')
+                if isinstance(video, dict):
+                    add(video.get('contentUrl'))
+                add(story.get('mediaUrl'))
+                snaps = story.get('snapList')
+                if isinstance(snaps, list):
+                    for snap in snaps:
+                        if isinstance(snap, dict):
+                            add(snap.get('mediaUrl'))
+                            urls = snap.get('snapUrls')
+                            if isinstance(urls, dict):
+                                add(urls.get('mediaUrl'))
+        if not found:
+            logging.warning('Spotlight parse diagnostic json=%d flight_chunks=%d flight_records=%d', len(parser.documents), len(parser.flight), len(flight))
         return found
 
     def visit(node):
@@ -154,6 +193,25 @@ def extract_media(html, spotlight_id=None):
                 visit(child)
     for document in parser.documents:
         visit(document)
+    # App Router story records: use only explicit story snap lists, not feed thumbnails.
+    if not found:
+        def visit_story(node):
+            if isinstance(node, dict):
+                story = node.get('story')
+                if isinstance(story, dict) and isinstance(story.get('snapList'), list):
+                    for snap in story['snapList']:
+                        if isinstance(snap, dict):
+                            add(snap.get('mediaUrl'))
+                            urls = snap.get('snapUrls')
+                            if isinstance(urls, dict):
+                                add(urls.get('mediaUrl'))
+                for value in node.values():
+                    visit_story(value)
+            elif isinstance(node, list):
+                for value in node:
+                    visit_story(value)
+        for document in flight:
+            visit_story(document)
     # Only use explicitly advertised public video metadata as a fallback.
     # Do not treat preview images as downloadable stories.
     if not found:
