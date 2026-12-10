@@ -9,7 +9,7 @@ from telegram.error import InvalidToken, NetworkError, TelegramError
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, CallbackQueryHandler, TypeHandler, filters
 from activation import issue
 from stats_store import StatsStore
-from downloader import DownloadError, validate_url, media_links, download
+from downloader import DownloadError, validate_url, media_links, download, diagnose_public_page
 
 # Avoid logging Telegram request URLs, which contain the bot token.
 logging.basicConfig(level=logging.WARNING)
@@ -233,6 +233,7 @@ async def error(update, context):
 def public_media_smoke(url):
     """Optional deployment diagnostic; never send media or log the URL."""
     try:
+        diagnose_public_page(validate_url(url))
         links = media_links(validate_url(url))
         with tempfile.TemporaryDirectory(prefix='snap-smoke-') as tmp:
             path = download(links[0], Path(tmp), 1)
@@ -245,7 +246,11 @@ async def ready(app):
     logging.warning("Bot authenticated successfully: @%s", app.bot.username)
     smoke_url = os.getenv('SNAP_SMOKE_URL', '').strip()
     if smoke_url:
-        app.bot_data['smoke_task'] = asyncio.create_task(asyncio.to_thread(public_media_smoke, smoke_url))
+        async def smoke_checks():
+            for index, url in enumerate(smoke_url.splitlines()[:2], 1):
+                logging.warning('Snapchat smoke case=%d', index)
+                await asyncio.to_thread(public_media_smoke, url.strip())
+        app.bot_data['smoke_task'] = asyncio.create_task(smoke_checks())
     try:
         member = await app.bot.get_chat_member(REQUIRED_CHANNEL, app.bot.id)
         logging.warning('Subscription gate channel=%s bot_admin=%s', REQUIRED_CHANNEL, member.status in ('administrator', 'creator'))

@@ -144,8 +144,26 @@ def extract_media(html, spotlight_id=None):
                 for value in node:
                     yield from walk(value)
 
+        # App Router playback props can appear inside Flight records that
+        # are not standalone JSON lines. Decode only the marked JSON object.
+        stream = ''.join(parser.flight)
+        decoder = json.JSONDecoder()
+        for marker in re.finditer(r'"playback"\s*:\s*(?=\{)', stream):
+            try:
+                playback, _ = decoder.raw_decode(stream, marker.end())
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(playback, dict) and playback.get('kind') == 'spotlight':
+                video = playback.get('video')
+                if isinstance(video, dict) and video.get('id') == spotlight_id:
+                    add(video.get('videoUrl'))
+
         for document in parser.documents + flight:
             for item in walk(document):
+                if item.get('kind') == 'spotlight':
+                    video = item.get('video')
+                    if isinstance(video, dict) and video.get('id') == spotlight_id:
+                        add(video.get('videoUrl'))
                 story = item.get('story')
                 if not isinstance(story, dict):
                     story = item
@@ -228,6 +246,66 @@ def extract_media(html, spotlight_id=None):
             except (ValueError, DownloadError):
                 pass
     return found
+
+
+def diagnose_public_page(url):
+    """Report only structural indicators of a public response, never page contents."""
+    def route(path):
+        if path in ('', '/'):
+            return 'home'
+        if path.startswith('/spotlight/'):
+            return 'spotlight'
+        if path.startswith('/t/'):
+            return 'short_share'
+        if path.startswith('/@') or path.startswith('/add/'):
+            return 'profile'
+        if path.startswith(('/story/', '/stories/', '/s/')):
+            return 'story'
+        if path.startswith(('/login', '/accounts', '/auth')):
+            return 'login'
+        if path.startswith(('/download', '/app')):
+            return 'app_landing'
+        return 'other'
+    with get(url) as response:
+        body = bytearray()
+        for chunk in response.iter_content(65536):
+            body.extend(chunk)
+            if len(body) > 8 * 1024 * 1024:
+                raise DownloadError('diagnostic page exceeds limit')
+        final = urlsplit(response.url)
+        mime = (response.headers.get('Content-Type') or '').split(';')[0]
+    html = body.decode('utf-8', errors='replace')
+    parser = Scripts()
+    parser.feed(html)
+    parser.close()
+    flight = list(parser.flight_documents())
+    # Only fixed, predefined indicators; never log URLs, keys from user data,
+    # page titles, identifiers, cookie values, or HTML itself.
+    markers = ('__NEXT_DATA__', '__next_f', 'storyId', 'spotlightStories',
+               'videoMetadata', 'contentUrl', 'mediaUrl', 'videoUrl',
+               'snapList', 'snapUrls', 'VideoObject', 'og:video',
+               'application/ld+json', 'playbackUrl', 'manifestUrl',
+               'videoSrc', 'playableUrl', 'mp4', 'm3u8')
+    counts = {key: html.lower().count(key.lower()) for key in markers}
+    fields = ('storyId', 'spotlightStories', 'videoMetadata', 'contentUrl',
+              'mediaUrl', 'videoUrl', 'snapList', 'snapUrls', 'playbackUrl',
+              'manifestUrl', 'videoSrc', 'playableUrl')
+    decoded = dict.fromkeys(fields, 0)
+    stack = list(parser.documents) + flight
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                if key in decoded:
+                    decoded[key] += 1
+                if isinstance(value, (dict, list)):
+                    stack.append(value)
+        elif isinstance(item, list):
+            stack.extend(value for value in item if isinstance(value, (dict, list)))
+    logging.warning('Snap public probe route=%s mime=%s bytes=%d json=%d flight_chunks=%d flight_records=%d og_video=%d markers=%s decoded=%s',
+                    route(final.path), 'html' if mime == 'text/html' else 'other',
+                    len(body), len(parser.documents), len(parser.flight), len(flight),
+                    len(parser.video_meta), counts, decoded)
 
 def media_links(url):
     with get(url) as r:
