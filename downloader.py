@@ -144,8 +144,26 @@ def extract_media(html, spotlight_id=None):
                 for value in node:
                     yield from walk(value)
 
+        # App Router playback props can appear inside Flight records that
+        # are not standalone JSON lines. Decode only the marked JSON object.
+        stream = ''.join(parser.flight)
+        decoder = json.JSONDecoder()
+        for marker in re.finditer(r'"playback"\s*:\s*(?=\{)', stream):
+            try:
+                playback, _ = decoder.raw_decode(stream, marker.end())
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(playback, dict) and playback.get('kind') == 'spotlight':
+                video = playback.get('video')
+                if isinstance(video, dict) and video.get('id') == spotlight_id:
+                    add(video.get('videoUrl'))
+
         for document in parser.documents + flight:
             for item in walk(document):
+                if item.get('kind') == 'spotlight':
+                    video = item.get('video')
+                    if isinstance(video, dict) and video.get('id') == spotlight_id:
+                        add(video.get('videoUrl'))
                 story = item.get('story')
                 if not isinstance(story, dict):
                     story = item
