@@ -83,5 +83,14 @@ class PublicMediaTests(unittest.TestCase):
         self.assertIn("videoMetadata", output)
         self.assertNotIn(secret, output)
 
+    def test_flight_playback_props_match_only_target(self):
+        target = "https://cdn.sc-cdn.net/target.mp4"
+        items = [{"playback": {"kind": "spotlight", "video": {"id": "other", "videoUrl": "https://cdn.sc-cdn.net/other.mp4"}}}, {"playback": {"kind": "spotlight", "video": {"id": "target", "videoUrl": target}}}]
+        # Mixed Flight component prefix is deliberately not valid line JSON.
+        stream = "a:component:" + json.dumps(items) + "\n"
+        html = "<script>self.__next_f.push(" + json.dumps([1, stream]) + ")</script>"
+        self.assertEqual(extract_media(html, "target"), [target])
+        self.assertEqual(extract_media(html, "missing"), [])
+
 if __name__ == "__main__":
     unittest.main()
