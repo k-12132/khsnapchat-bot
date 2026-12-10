@@ -195,16 +195,14 @@ def extract_media(html, spotlight_id=None):
         visit(document)
     # App Router story records: use only explicit story snap lists, not feed thumbnails.
     if not found:
+        story_lists = []
         def visit_story(node):
             if isinstance(node, dict):
                 story = node.get('story')
                 if isinstance(story, dict) and isinstance(story.get('snapList'), list):
-                    for snap in story['snapList']:
-                        if isinstance(snap, dict):
-                            add(snap.get('mediaUrl'))
-                            urls = snap.get('snapUrls')
-                            if isinstance(urls, dict):
-                                add(urls.get('mediaUrl'))
+                    snaps = story['snapList']
+                    if snaps and snaps not in story_lists:
+                        story_lists.append(snaps)
                 for value in node.values():
                     visit_story(value)
             elif isinstance(node, list):
@@ -212,6 +210,13 @@ def extract_media(html, spotlight_id=None):
                     visit_story(value)
         for document in flight:
             visit_story(document)
+        if len(story_lists) == 1:
+            for snap in story_lists[0]:
+                if isinstance(snap, dict):
+                    add(snap.get('mediaUrl'))
+                    urls = snap.get('snapUrls')
+                    if isinstance(urls, dict):
+                        add(urls.get('mediaUrl'))
     # Only use explicitly advertised public video metadata as a fallback.
     # Do not treat preview images as downloadable stories.
     if not found:
