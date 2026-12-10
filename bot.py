@@ -9,7 +9,7 @@ from telegram.error import InvalidToken, NetworkError, TelegramError
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, CallbackQueryHandler, TypeHandler, filters
 from activation import issue
 from stats_store import StatsStore
-from downloader import DownloadError, validate_url, media_links, download
+from downloader import DownloadError, validate_url, media_links, download, diagnose_public_page
 
 # Avoid logging Telegram request URLs, which contain the bot token.
 logging.basicConfig(level=logging.WARNING)
@@ -233,6 +233,7 @@ async def error(update, context):
 def public_media_smoke(url):
     """Optional deployment diagnostic; never send media or log the URL."""
     try:
+        diagnose_public_page(validate_url(url))
         links = media_links(validate_url(url))
         with tempfile.TemporaryDirectory(prefix='snap-smoke-') as tmp:
             path = download(links[0], Path(tmp), 1)
