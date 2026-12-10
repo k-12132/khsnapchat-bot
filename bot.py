@@ -246,7 +246,11 @@ async def ready(app):
     logging.warning("Bot authenticated successfully: @%s", app.bot.username)
     smoke_url = os.getenv('SNAP_SMOKE_URL', '').strip()
     if smoke_url:
-        app.bot_data['smoke_task'] = asyncio.create_task(asyncio.to_thread(public_media_smoke, smoke_url))
+        async def smoke_checks():
+            for index, url in enumerate(smoke_url.splitlines()[:2], 1):
+                logging.warning('Snapchat smoke case=%d', index)
+                await asyncio.to_thread(public_media_smoke, url.strip())
+        app.bot_data['smoke_task'] = asyncio.create_task(smoke_checks())
     try:
         member = await app.bot.get_chat_member(REQUIRED_CHANNEL, app.bot.id)
         logging.warning('Subscription gate channel=%s bot_admin=%s', REQUIRED_CHANNEL, member.status in ('administrator', 'creator'))
