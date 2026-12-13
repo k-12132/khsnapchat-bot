@@ -364,6 +364,46 @@ def diagnose_public_page(url):
                     len(body), len(parser.documents), len(parser.flight), len(flight),
                     len(parser.video_meta), counts, decoded)
 
+def public_player_links(html, final_url):
+    """Read explicit public player sources, never arbitrary CDN URLs."""
+    class Player(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.videos = []
+            self.current = None
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == 'video':
+                self.current = []
+                self.videos.append(self.current)
+                if a.get('src'):
+                    self.current.append(a['src'])
+            elif tag == 'source' and self.current is not None and a.get('src'):
+                if a.get('type', '').lower() in ('', 'video/mp4'):
+                    self.current.append(a['src'])
+        def handle_endtag(self, tag):
+            if tag == 'video':
+                self.current = None
+
+    p = urlsplit(final_url)
+    if not p.path.startswith(('/spotlight/', '/story/', '/stories/', '/s/', '/@')):
+        return []
+    parser = Player()
+    parser.feed(html)
+    if len(parser.videos) != 1:
+        return []
+    candidates = []
+    for raw in parser.videos[0]:
+        try:
+            candidate = urljoin(final_url, raw)
+            validate_url(candidate, media=True)
+            if candidate not in candidates:
+                candidates.append(candidate)
+        except (ValueError, DownloadError):
+            continue
+    return candidates[:1]
+
+
 def media_links(url):
     with get(url) as r:
         chunks, size = [], 0
@@ -372,9 +412,15 @@ def media_links(url):
             if size > 8 * 1024 * 1024:
                 raise DownloadError('صفحة الرابط أكبر من الحد المسموح.')
             chunks.append(chunk)
-        final_path = urlsplit(r.url).path
+        final_url = r.url
+        final_path = urlsplit(final_url).path
     match = re.search(r'/spotlight/([A-Za-z0-9_-]+)(?:/|$)', final_path)
-    links = extract_media(b''.join(chunks).decode('utf-8', errors='replace'), match.group(1) if match else None)
+    html = b''.join(chunks).decode('utf-8', errors='replace')
+    links = extract_media(html, match.group(1) if match else None)
+    if not links:
+        links = public_player_links(html, final_url)
+        if links:
+            logging.warning('Snapchat explicit public player fallback matched')
     # Log only route category and counts, not share codes or signed media URLs.
     route = 'spotlight' if match else ('share' if final_path.startswith('/t/') else 'other')
     logging.warning('Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
