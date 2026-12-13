@@ -466,6 +466,62 @@ def targeted_profile_video(html, final_url, original_url=None):
     return list(found) if len(found) == 1 else []
 
 
+# Serialize browser work on the small Render worker.
+import threading
+_BROWSER_SLOT = threading.BoundedSemaphore(1)
+
+def browser_media_links(url):
+    """Render the public page in an isolated, unauthenticated browser."""
+    from playwright.sync_api import sync_playwright
+    validate_url(url)
+    if not _BROWSER_SLOT.acquire(timeout=3):
+        logging.warning('Snapchat browser busy')
+        return []
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=['--disable-dev-shm-usage'])
+            try:
+                context = browser.new_context(accept_downloads=False, service_workers='block')
+                def gate(route):
+                    req = route.request
+                    try:
+                        validate_url(req.url, media=not req.is_navigation_request())
+                        if req.resource_type in ('font', 'image', 'media'):
+                            route.abort()
+                        else:
+                            route.continue_()
+                    except (ValueError, DownloadError):
+                        route.abort()
+                context.route('**/*', gate)
+                page = context.new_page()
+                response = page.goto(url, wait_until='domcontentloaded', timeout=15000)
+                if response is None or response.status >= 400:
+                    return []
+                page.wait_for_timeout(3500)
+                final_url = validate_url(page.url)
+                html = page.content()
+                if len(html) > 8 * 1024 * 1024:
+                    return []
+                match = re.search(r'/spotlight/([A-Za-z0-9_-]+)(?:/|$)', urlsplit(final_url).path)
+                if match:
+                    links = extract_media(html, match.group(1))
+                else:
+                    links = targeted_profile_video(html, final_url, url)
+                    if not links and urlsplit(final_url).path.startswith(('/story/', '/stories/', '/s/')):
+                        links = extract_media(html)
+                if not links and urlsplit(final_url).path.startswith(('/spotlight/', '/story/', '/stories/', '/s/')):
+                    links = public_player_links(html, final_url)
+                logging.warning('Snapchat browser rendered media_count=%d', len(links))
+                return links[:20]
+            finally:
+                browser.close()
+    except Exception as exc:
+        logging.warning('Snapchat browser fallback failed type=%s', type(exc).__name__)
+        return []
+    finally:
+        _BROWSER_SLOT.release()
+
+
 def media_links(url):
     with get(url) as r:
         chunks, size = [], 0
@@ -487,6 +543,8 @@ def media_links(url):
         links = public_player_links(html, final_url)
         if links:
             logging.warning('Snapchat explicit public player fallback matched')
+    if not links:
+        links = browser_media_links(url)
     # Log only route category and counts, not share codes or signed media URLs.
     route = 'spotlight' if match else ('share' if final_path.startswith('/t/') else 'other')
     logging.warning('Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
