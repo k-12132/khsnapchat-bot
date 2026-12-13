@@ -13,3 +13,8 @@ class PublicChoicesTests(unittest.TestCase):
         self.assertEqual(profile_choices('<script type="application/json">{"contentUrl":"https://sc-cdn.net/a.mp4"}</script>'), [])
     def test_choice_exception(self):
         self.assertEqual(PublicChoices(['a']).choices, ['a'])
+
+    def test_identified_flight_video_record(self):
+        nodes = [{'id':'public-video','videoUrl':{'value':'https://sc-cdn.net/a.mp4'}}, {'videoUrl':'https://sc-cdn.net/b.mp4'}]
+        page = '<script type="application/json">'+json.dumps(nodes)+'</script>'
+        self.assertEqual(profile_choices(page), ['https://sc-cdn.net/a.mp4'])
