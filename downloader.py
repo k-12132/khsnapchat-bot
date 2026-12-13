@@ -404,43 +404,66 @@ def public_player_links(html, final_url):
     return candidates[:1]
 
 
-def targeted_profile_video(html, final_url):
-    """Select only a public VideoObject whose page URL matches the requested page."""
+def targeted_profile_video(html, final_url, original_url=None):
+    """Match explicit public metadata against the share URL or selected page."""
     from urllib.parse import parse_qsl
     p = urlsplit(final_url)
-    if not p.path.startswith('/@'):
+    if not p.path.startswith(('/@', '/add/')):
         return []
-    # A profile root without a selector cannot identify one specific video.
-    if not p.query and len(p.path.strip('/').split('/')) < 2:
-        return []
+    tracking = {'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
+                'utm_term', 'share_id', 'locale', 'lang'}
+    selectors = {'storyid', 'snapid', 'spotlightid', 'videoid', 'story_id',
+                 'snap_id', 'spotlight_id', 'video_id'}
     def identity(url):
+        validate_url(url)
         q = urlsplit(url)
-        return (q.hostname, q.path.rstrip('/'), sorted(parse_qsl(q.query)))
+        host = (q.hostname or '').lower()
+        if host == 'www.snapchat.com':
+            host = 'snapchat.com'
+        return (host, q.path.rstrip('/'),
+                tuple(sorted((k, v) for k, v in parse_qsl(q.query)
+                             if k.lower() not in tracking)))
     target = identity(final_url)
+    selected = len(p.path.strip('/').split('/')) > 1 or any(
+        k.lower() in selectors for k, v in parse_qsl(p.query) if v)
+    targets = {target} if selected else set()
+    if original_url and urlsplit(original_url).path.startswith('/t/'):
+        targets.add(identity(original_url))
+    ids = {v for k, v in parse_qsl(p.query) if k.lower() in selectors and v}
     parser = Scripts()
     parser.feed(html)
     stack = parser.documents + list(parser.flight_documents())
-    found = []
+    found = set()
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
             if node.get('@type') == 'VideoObject':
-                page = node.get('url') or node.get('mainEntityOfPage')
-                if isinstance(page, dict):
-                    page = page.get('@id')
-                media = node.get('contentUrl')
-                if isinstance(page, str) and isinstance(media, str):
+                pages = [node.get(k) for k in ('url', 'mainEntityOfPage',
+                         'shareUrl', 'shareURL', 'identifier', '@id')]
+                matched = False
+                for page in pages:
+                    if isinstance(page, dict):
+                        page = page.get('@id') or page.get('value')
+                    if not isinstance(page, str):
+                        continue
                     try:
-                        if identity(urljoin(final_url, page)) == target:
-                            validate_url(media, media=True)
-                            if media not in found:
-                                found.append(media)
+                        if page in ids or identity(urljoin(final_url, page)) in targets:
+                            matched = True
+                    except (ValueError, DownloadError):
+                        continue
+                media = node.get('contentUrl')
+                if matched and isinstance(media, str):
+                    try:
+                        validate_url(media, media=True)
+                        found.add(media)
                     except (ValueError, DownloadError):
                         pass
             stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
         elif isinstance(node, list):
             stack.extend(v for v in node if isinstance(v, (dict, list)))
-    return found if len(found) == 1 else []
+    logging.warning('Snapchat profile selection explicit_target=%s selector_count=%d matched=%d',
+                    selected, len(ids), len(found))
+    return list(found) if len(found) == 1 else []
 
 
 def media_links(url):
@@ -457,7 +480,7 @@ def media_links(url):
     html = b''.join(chunks).decode('utf-8', errors='replace')
     links = extract_media(html, match.group(1) if match else None)
     if not links:
-        links = targeted_profile_video(html, final_url)
+        links = targeted_profile_video(html, final_url, url)
         if links:
             logging.warning('Snapchat exact public profile video matched')
     if not links:
@@ -468,6 +491,8 @@ def media_links(url):
     route = 'spotlight' if match else ('share' if final_path.startswith('/t/') else 'other')
     logging.warning('Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
     if not links:
+        if final_path.startswith(('/@', '/add/')):
+            raise DownloadError('وصل الرابط إلى صفحة حساب تضم مقاطع متعددة، ولم يحدد سناب الفيديو المطلوب بوضوح. افتح المقطع نفسه وانسخ رابط مشاركته المباشر.')
         if route == 'share':
             raise DownloadError('رابط المشاركة لم يعرض وسائط عامة على الويب. افتحه في المتصفح وانسخ رابط القصة أو Spotlight الكامل.')
         raise DownloadError('لم تعرض صفحة سناب وسائط عامة قابلة للتحميل. جرّب مقطعًا عامًا آخر.')
