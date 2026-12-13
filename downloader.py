@@ -187,6 +187,22 @@ def extract_media(html, spotlight_id=None):
                             urls = snap.get('snapUrls')
                             if isinstance(urls, dict):
                                 add(urls.get('mediaUrl'))
+        # Public structured video metadata tied to the requested Spotlight ID.
+        if not found:
+            for document in parser.documents + flight:
+                for item in walk(document):
+                    identifier = item.get('id') or item.get('storyId') or item.get('identifier')
+                    if isinstance(identifier, dict):
+                        identifier = identifier.get('value')
+                    if identifier != spotlight_id:
+                        continue
+                    for key in ('videoUrl', 'contentUrl', 'playbackUrl', 'mediaUrl', 'videoSrc', 'playableUrl'):
+                        add(item.get(key))
+                    for key in ('video', 'videoMetadata', 'metadata'):
+                        child = item.get(key)
+                        if isinstance(child, dict):
+                            for field in ('videoUrl', 'contentUrl', 'playbackUrl', 'mediaUrl', 'videoSrc', 'playableUrl'):
+                                add(child.get(field))
         if not found:
             logging.warning('Spotlight parse diagnostic json=%d flight_chunks=%d flight_records=%d', len(parser.documents), len(parser.flight), len(flight))
         return found
@@ -235,6 +251,22 @@ def extract_media(html, spotlight_id=None):
                     urls = snap.get('snapUrls')
                     if isinstance(urls, dict):
                         add(urls.get('mediaUrl'))
+    # Standard public JSON-LD video objects, not thumbnails or unrelated feed items.
+    if not found:
+        videos = []
+        def visit_video_object(node):
+            if isinstance(node, dict):
+                if node.get('@type') == 'VideoObject' and node.get('contentUrl'):
+                    videos.append(node['contentUrl'])
+                for value in node.values():
+                    visit_video_object(value)
+            elif isinstance(node, list):
+                for value in node:
+                    visit_video_object(value)
+        for document in parser.documents:
+            visit_video_object(document)
+        if len(videos) == 1:
+            add(videos[0])
     # Only use explicitly advertised public video metadata as a fallback.
     # Do not treat preview images as downloadable stories.
     if not found:
