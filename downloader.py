@@ -251,6 +251,31 @@ def extract_media(html, spotlight_id=None):
                     urls = snap.get('snapUrls')
                     if isinstance(urls, dict):
                         add(urls.get('mediaUrl'))
+    # Accept explicit story snap lists in standalone App Router records too.
+    # Only a unique list is safe to use; never select an arbitrary feed item.
+    if not found:
+        lists = []
+        stack = list(parser.documents) + flight
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                snaps = node.get('snapList')
+                if isinstance(snaps, list) and snaps and snaps not in lists:
+                    lists.append(snaps)
+                stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
+            elif isinstance(node, list):
+                stack.extend(v for v in node if isinstance(v, (dict, list)))
+        if len(lists) == 1:
+            for snap in lists[0]:
+                if not isinstance(snap, dict):
+                    continue
+                for field in ('mediaUrl', 'videoUrl', 'contentUrl', 'playbackUrl'):
+                    add(snap.get(field))
+                for field in ('snapUrls', 'videoMetadata'):
+                    nested = snap.get(field)
+                    if isinstance(nested, dict):
+                        for key in ('mediaUrl', 'videoUrl', 'contentUrl', 'playbackUrl'):
+                            add(nested.get(key))
     # Standard public JSON-LD video objects, not thumbnails or unrelated feed items.
     if not found:
         videos = []
@@ -263,7 +288,7 @@ def extract_media(html, spotlight_id=None):
             elif isinstance(node, list):
                 for value in node:
                     visit_video_object(value)
-        for document in parser.documents:
+        for document in parser.documents + flight:
             visit_video_object(document)
         if len(videos) == 1:
             add(videos[0])
@@ -352,7 +377,7 @@ def media_links(url):
     links = extract_media(b''.join(chunks).decode('utf-8', errors='replace'), match.group(1) if match else None)
     # Log only route category and counts, not share codes or signed media URLs.
     route = 'spotlight' if match else ('share' if final_path.startswith('/t/') else 'other')
-    logging.log(logging.INFO if links else logging.WARNING, 'Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
+    logging.warning('Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
     if not links:
         if route == 'share':
             raise DownloadError('رابط المشاركة لم يعرض وسائط عامة على الويب. افتحه في المتصفح وانسخ رابط القصة أو Spotlight الكامل.')
