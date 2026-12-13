@@ -25,18 +25,29 @@ def profile_choices(html):
     parser.feed(html)
     stack = list(reversed(parser.documents + list(parser.flight_documents())))
     found = []
+    def add(url):
+        if isinstance(url, dict):
+            url = url.get('value')
+        if isinstance(url, str):
+            try:
+                validate_url(url, media=True)
+                if url not in found and len(found) < 10:
+                    found.append(url)
+            except (ValueError, DownloadError):
+                pass
     while stack and len(found) < 10:
         node = stack.pop()
         if isinstance(node, dict):
             if node.get('@type') == 'VideoObject':
-                url = node.get('contentUrl')
-                if isinstance(url, str):
-                    try:
-                        validate_url(url, media=True)
-                        if url not in found:
-                            found.append(url)
-                    except (ValueError, DownloadError):
-                        pass
+                add(node.get('contentUrl'))
+            if node.get('id') or node.get('storyId') or node.get('snapId'):
+                for field in ('videoUrl', 'playbackUrl', 'videoSrc'):
+                    add(node.get(field))
+                metadata = node.get('videoMetadata')
+                if isinstance(metadata, dict):
+                    add(metadata.get('contentUrl'))
+            if node.get('kind') == 'spotlight' and isinstance(node.get('video'), dict):
+                add(node['video'].get('videoUrl'))
             stack.extend(reversed([v for v in node.values() if isinstance(v, (dict, list))]))
         elif isinstance(node, list):
             stack.extend(reversed(node))
@@ -556,9 +567,19 @@ def browser_media_links(url):
                     if len(sources) == 1 and sources[0] in observed:
                         links = sources
                 logging.warning('Snapchat browser rendered media_count=%d observed_mp4=%d', len(links), len(observed))
+                if not links and urlsplit(final_url).path.startswith(('/@', '/add/')):
+                    choices = profile_choices(html)
+                    for candidate in sorted(observed):
+                        if candidate not in choices:
+                            choices.append(candidate)
+                    if choices:
+                        logging.warning('Snapchat rendered profile choices=%d', len(choices))
+                        raise PublicChoices(choices[:10])
                 return links[:20]
             finally:
                 browser.close()
+    except PublicChoices:
+        raise
     except Exception as exc:
         logging.warning('Snapchat browser fallback failed type=%s', type(exc).__name__)
         return []
