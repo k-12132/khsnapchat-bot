@@ -404,6 +404,45 @@ def public_player_links(html, final_url):
     return candidates[:1]
 
 
+def targeted_profile_video(html, final_url):
+    """Select only a public VideoObject whose page URL matches the requested page."""
+    from urllib.parse import parse_qsl
+    p = urlsplit(final_url)
+    if not p.path.startswith('/@'):
+        return []
+    # A profile root without a selector cannot identify one specific video.
+    if not p.query and len(p.path.strip('/').split('/')) < 2:
+        return []
+    def identity(url):
+        q = urlsplit(url)
+        return (q.hostname, q.path.rstrip('/'), sorted(parse_qsl(q.query)))
+    target = identity(final_url)
+    parser = Scripts()
+    parser.feed(html)
+    stack = parser.documents + list(parser.flight_documents())
+    found = []
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if node.get('@type') == 'VideoObject':
+                page = node.get('url') or node.get('mainEntityOfPage')
+                if isinstance(page, dict):
+                    page = page.get('@id')
+                media = node.get('contentUrl')
+                if isinstance(page, str) and isinstance(media, str):
+                    try:
+                        if identity(urljoin(final_url, page)) == target:
+                            validate_url(media, media=True)
+                            if media not in found:
+                                found.append(media)
+                    except (ValueError, DownloadError):
+                        pass
+            stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            stack.extend(v for v in node if isinstance(v, (dict, list)))
+    return found if len(found) == 1 else []
+
+
 def media_links(url):
     with get(url) as r:
         chunks, size = [], 0
@@ -417,6 +456,10 @@ def media_links(url):
     match = re.search(r'/spotlight/([A-Za-z0-9_-]+)(?:/|$)', final_path)
     html = b''.join(chunks).decode('utf-8', errors='replace')
     links = extract_media(html, match.group(1) if match else None)
+    if not links:
+        links = targeted_profile_video(html, final_url)
+        if links:
+            logging.warning('Snapchat exact public profile video matched')
     if not links:
         links = public_player_links(html, final_url)
         if links:
