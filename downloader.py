@@ -15,6 +15,34 @@ MAX_BYTES = 45 * 1024 * 1024
 class DownloadError(Exception):
     pass
 
+class PublicChoices(DownloadError):
+    def __init__(self, choices):
+        super().__init__('اختر المقطع العام المطلوب من القائمة.')
+        self.choices = choices
+
+def profile_choices(html):
+    parser = Scripts()
+    parser.feed(html)
+    stack = list(reversed(parser.documents + list(parser.flight_documents())))
+    found = []
+    while stack and len(found) < 10:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if node.get('@type') == 'VideoObject':
+                url = node.get('contentUrl')
+                if isinstance(url, str):
+                    try:
+                        validate_url(url, media=True)
+                        if url not in found:
+                            found.append(url)
+                    except (ValueError, DownloadError):
+                        pass
+            stack.extend(reversed([v for v in node.values() if isinstance(v, (dict, list))]))
+        elif isinstance(node, list):
+            stack.extend(reversed(node))
+    return found
+
+
 def validate_url(url, media=False):
     p = urlsplit(url)
     host = (p.hostname or '').lower()
@@ -486,7 +514,7 @@ def browser_media_links(url):
                     req = route.request
                     try:
                         validate_url(req.url, media=not req.is_navigation_request())
-                        if req.resource_type in ('font', 'image', 'media'):
+                        if req.resource_type in ('font', 'image'):
                             route.abort()
                         else:
                             route.continue_()
@@ -494,6 +522,16 @@ def browser_media_links(url):
                         route.abort()
                 context.route('**/*', gate)
                 page = context.new_page()
+                observed = set()
+                def observe(response):
+                    try:
+                        if response.status in (200, 206) and response.headers.get('content-type', '').split(';')[0].lower() == 'video/mp4':
+                            validate_url(response.url, media=True)
+                            if len(observed) < 20:
+                                observed.add(response.url)
+                    except (ValueError, DownloadError):
+                        pass
+                page.on('response', observe)
                 response = page.goto(url, wait_until='domcontentloaded', timeout=15000)
                 if response is None or response.status >= 400:
                     return []
@@ -511,7 +549,13 @@ def browser_media_links(url):
                         links = extract_media(html)
                 if not links and urlsplit(final_url).path.startswith(('/spotlight/', '/story/', '/stories/', '/s/')):
                     links = public_player_links(html, final_url)
-                logging.warning('Snapchat browser rendered media_count=%d', len(links))
+                # Network observation alone cannot identify a profile feed item.
+                # Accept only the sole visible player source on a dedicated video page.
+                if not links and observed and urlsplit(final_url).path.startswith(('/spotlight/', '/story/', '/stories/', '/s/')):
+                    sources = page.locator('video').evaluate_all("(vs) => vs.map(v => v.currentSrc || v.src).filter(Boolean)")
+                    if len(sources) == 1 and sources[0] in observed:
+                        links = sources
+                logging.warning('Snapchat browser rendered media_count=%d observed_mp4=%d', len(links), len(observed))
                 return links[:20]
             finally:
                 browser.close()
@@ -550,6 +594,10 @@ def media_links(url):
     logging.warning('Snapchat extraction route=%s page_bytes=%d media_count=%d', route, size, len(links))
     if not links:
         if final_path.startswith(('/@', '/add/')):
+            choices = profile_choices(html)
+            if choices:
+                logging.warning('Snapchat public profile choices=%d', len(choices))
+                raise PublicChoices(choices)
             raise DownloadError('وصل الرابط إلى صفحة حساب تضم مقاطع متعددة، ولم يحدد سناب الفيديو المطلوب بوضوح. افتح المقطع نفسه وانسخ رابط مشاركته المباشر.')
         if route == 'share':
             raise DownloadError('رابط المشاركة لم يعرض وسائط عامة على الويب. افتحه في المتصفح وانسخ رابط القصة أو Spotlight الكامل.')

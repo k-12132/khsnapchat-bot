@@ -3,13 +3,15 @@ import logging
 import os
 import re
 import tempfile
+import time
+import secrets
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import InvalidToken, NetworkError, TelegramError
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, CallbackQueryHandler, TypeHandler, filters
 from activation import issue
 from stats_store import StatsStore
-from downloader import DownloadError, validate_url, media_links, download, diagnose_public_page
+from downloader import PublicChoices, DownloadError, validate_url, media_links, download, diagnose_public_page
 
 # Avoid logging Telegram request URLs, which contain the bot token.
 logging.basicConfig(level=logging.WARNING)
@@ -191,6 +193,16 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await status.edit_text(f'✅ أُرسل {sent} ملف. تعذر تنزيل {failed} ملف.' if sent else 'تعذر تنزيل الوسائط الموجودة في الرابط.')
             if sent:
                 await send_follow_invitation(update.message)
+    except PublicChoices as exc:
+        nonce = secrets.token_hex(5)
+        context.user_data['snap_choices'] = (nonce, time.monotonic() + 180, exc.choices)
+        if status:
+            await status.edit_text(
+                'لم يحدد سناب المقطع الأصلي. هذه مقاطع عامة متاحة من الحساب (قد لا تشمل المقطع المطلوب). اختر رقمًا للتنزيل. يمكنك معاينة الحساب في سناب أولًا.',
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f'مقطع {i+1}', callback_data=f'snap_pick:{nonce}:{i}')]
+                    for i in range(len(exc.choices))
+                ]))
     except DownloadError as exc:
         if status:
             await status.edit_text(str(exc))
@@ -209,6 +221,42 @@ async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await asyncio.to_thread(store.downloaded, request_id, sent)
                 except Exception:
                     logging.warning('Successful download counter could not be saved.')
+        BUSY.discard(uid)
+
+
+async def pick_public_video(update, context):
+    if not permitted(update):
+        return
+    query = update.callback_query
+    await query.answer()
+    if not await require_subscription(update, context):
+        return
+    uid = update.effective_user.id
+    if uid in BUSY:
+        await update.effective_message.reply_text('طلبك السابق قيد المعالجة.')
+        return
+    _, nonce, index = query.data.split(':')
+    entry = context.user_data.get('snap_choices')
+    if not entry or entry[0] != nonce or entry[1] < time.monotonic() or int(index) >= len(entry[2]):
+        await update.effective_message.reply_text('انتهت صلاحية القائمة. أرسل الرابط مجددًا.')
+        return
+    BUSY.add(uid)
+    try:
+        async with SLOTS:
+            with tempfile.TemporaryDirectory(prefix='snap-pick-') as tmp:
+                path = await asyncio.to_thread(download, entry[2][int(index)], Path(tmp), 1)
+                with path.open('rb') as f:
+                    await update.effective_message.reply_document(f, filename=path.name, read_timeout=90, write_timeout=90)
+            await send_follow_invitation(update.effective_message)
+            store = context.bot_data.get('statistics')
+            if store:
+                try:
+                    await asyncio.to_thread(store.downloaded, 'pick:' + query.id, 1)
+                except Exception:
+                    logging.warning('Successful choice counter could not be saved.')
+    except Exception:
+        await update.effective_message.reply_text('تعذر تنزيل المقطع المختار. أعد إرسال الرابط لتحديث القائمة.')
+    finally:
         BUSY.discard(uid)
 
 
@@ -270,6 +318,17 @@ def main():
     app.add_handler(CommandHandler('start', start))
     app.add_handler(CommandHandler('myid', myid))
     app.add_handler(CallbackQueryHandler(check_subscription, pattern='^check_subscription$'))
+    app.add_handler(CallbackQueryHandler(pick_public_video, pattern=r'^snap_pick:[0-9a-f]{10}:[0-9](filters.TEXT & ~filters.COMMAND, handle))
+    app.add_error_handler(error)
+    try:
+        app.run_polling(allowed_updates=['message', 'callback_query'])
+    except InvalidToken:
+        raise SystemExit('BOT_TOKEN was rejected. Check the token in Render environment settings.') from None
+
+if __name__ == '__main__':
+    main()
+
+))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
     app.add_error_handler(error)
     try:
